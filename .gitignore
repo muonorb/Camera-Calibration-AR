@@ -1,0 +1,27 @@
+# Build outputs
+build/
+
+# Screenshots and calibration captures written at runtime
+# (the calibration images used for data/calibration.yml are kept in data/calibration_images/)
+output/
+
+# Videos
+*.mp4
+*.mov
+
+# Personal notes and course hand-outs
+steps.txt
+Project4_Requirements_Summary.pdf
+
+# LaTeX build files
+report/*.aux
+report/*.log
+report/*.out
+
+# OS / editor
+.DS_Store
+.vscode/
+
+# 3D models are not included; download any open-source .obj into data/ (see README)
+data/*.obj
+data/*.mtl

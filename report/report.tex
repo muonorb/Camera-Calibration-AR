@@ -1,0 +1,307 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{parskip}
+
+
+\begin{document}
+
+\vspace*{-1.5cm}
+\begin{center}
+    {\LARGE CS 5330 Project 4: Calibration and Augmented Reality}\\[0.4cm]
+    {\large Akashdeep Gangatkar Madhusudhan}\\[0.2cm]
+    {\large \today}\\[0.2cm]
+    {\large Time travel days: 2}
+\end{center}
+\vspace{0.2cm}
+
+% ---------------------------------------------------------------------------
+\section{Project Overview}
+This project calibrates a camera using a checkerboard and uses the calibration to place virtual 3D objects into live video. The checkerboard corners are detected in each frame, and several saved frames are used to estimate the camera's focal length, image centre and lens distortion. Calibration quality is measured by the re-projection error. The board's pose (position and orientation) relative to the camera is then computed in every frame and checked by drawing 3D axes on the board. A virtual object made of coloured lines is drawn on the board and stays attached to it as the camera moves. A separate program detects image features on a custom pattern and discusses how they could support augmented reality without a checkerboard. As extensions, shaded 3D models are loaded from OBJ files, a ChArUco board allows tracking when part of the target is hidden, and ORB feature matching places objects on an ordinary textured picture.
+
+% ---------------------------------------------------------------------------
+\section{Task 1: Detect and Extract Target Corners}
+
+The target is the supplied checkerboard, printed on a single sheet and laid flat on a table. It has $10 \times 7$ squares, giving $9 \times 6 = 54$ internal corners (points where four squares meet). Each frame is searched for this grid, using adaptive thresholding and normalisation to handle uneven lighting. The detected corners are then refined to sub-pixel accuracy in an $11 \times 11$ window (up to 30 iterations, or until the change is below 0.001 px), since the calibration can only be as accurate as these corners.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{images/target_identify.jpg}
+    \caption{All 54 internal corners detected on the printed board. Rows are drawn in storage order from the first row (red) to the last (blue); in this view the first corner is at the lower left.}
+    \label{fig:task1}
+\end{figure}
+
+\textbf{Limitations:}
+\begin{itemize}
+    \item The board looks the same rotated by $180^\circ$, so the first corner is not tied to a fixed physical corner of the board, and rotating the board reverses the corner order. ArUco markers avoid this.
+    \item All 54 corners must be visible; covering any part of the board (e.g.\ with fingers) stops detection.
+    \item Glare can hide squares, particularly when the board is shown on a glossy phone screen; a matte printed sheet largely avoids this.
+    \item Detection fails at steep tilt angles, at large distances where squares become too small, and during fast motion due to blur.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Task 2: Select Calibration Images}
+
+Pressing \texttt{s} saves the most recent successful detection as a calibration image. Each save stores the 54 detected image corners together with their 3D world positions on the board, measured in units of squares: $(0,0,0), (1,0,0), \dots, (8,-5,0)$. The world points are the same for every image because they are attached to the board; $Z = 0$ since the board is flat, and $Y$ decreases downward because the $Z$ axis points toward the camera. If \texttt{s} is pressed when the board is not visible, the last frame in which it was found is used. Fourteen images were saved, covering different tilts, rotations and distances.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{images/calib_example.jpg}
+    \caption{One of the fourteen calibration images, with the detected corners highlighted.}
+    \label{fig:task2}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+\section{Task 3: Calibrate the Camera}
+
+The camera was calibrated from the 14 saved images at $1920 \times 1080$ resolution. The camera matrix was initialised with unit focal length and the principal point at the image centre, and square pixels were assumed by fixing the aspect ratio. Five distortion coefficients were estimated (radial $k_1, k_2, k_3$ and tangential $p_1, p_2$).
+
+\[
+K_{\text{before}} =
+\begin{bmatrix} 1 & 0 & 960 \\ 0 & 1 & 540 \\ 0 & 0 & 1 \end{bmatrix}
+\qquad
+K_{\text{after}} =
+\begin{bmatrix} 1349.58 & 0 & 967.26 \\ 0 & 1349.58 & 544.29 \\ 0 & 0 & 1 \end{bmatrix}
+\]
+
+\[
+(k_1, k_2, p_1, p_2, k_3) = (-0.0891,\ 0.3867,\ -0.0010,\ 0.0014,\ -0.5831)
+\]
+
+\textbf{Re-projection error: 0.384 pixels.}
+
+\begin{itemize}
+    \item Both focal lengths are equal (1349.6 px), as expected with square pixels.
+    \item The principal point $(967.3, 544.3)$ lies within 8 px of the image centre $(960, 540)$.
+    \item The error is well below the 1-pixel target, and every individual image lies between 0.27 and 0.55 px, so no single view dominates the error.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Task 4: Calculate Current Position of the Camera}
+
+A separate program loads the saved calibration and, in each frame where the board is found, estimates the board pose with \texttt{solvePnP} from the 54 world points and their detected image corners. The pose consists of a rotation vector (axis--angle, in radians) and a translation vector (in units of squares), both printed in real time.
+
+\textbf{Observed behaviour:}
+\begin{itemize}
+    \item Moving the board left or right changes mainly $t_x$, which increases to the right.
+    \item Moving it up or down changes mainly $t_y$, which increases downward, matching the image $y$ axis.
+    \item Moving it away from the camera increases $t_z$, which is always positive since the board is in front of the camera.
+    \item Pure sliding leaves the rotation nearly constant, while tilting or turning the board changes the rotation components.
+\end{itemize}
+These changes are consistent with the camera coordinate frame, confirming that the pose estimate is correct.
+
+% ---------------------------------------------------------------------------
+\section{Task 5: Project 3D Axes}
+
+To verify the pose, 3D axes of length 3 squares are attached to the board origin and projected into each frame with \texttt{projectPoints}, using the current pose and the calibration. The X axis is drawn in red, Y in green and Z in blue.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{images/axes.jpg}
+    \caption{Projected 3D axes at the board origin: X (red), Y (green), Z (blue). The rocket from Task 6 is also drawn.}
+    \label{fig:task5}
+\end{figure}
+
+\begin{itemize}
+    \item The axes start at the first internal corner and remain attached to the board as it moves and tilts.
+    \item The X axis follows the corner rows exactly, and Y is perpendicular to it in the board plane.
+    \item The Z axis points out of the board, perpendicular to its surface, toward the camera side.
+    \item When the board is rotated by $180^\circ$, the origin moves to the opposite corner, reflecting the symmetry noted in Task 1.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Task 6: Create a Virtual Object}
+
+The virtual object is a rocket built from 60 coloured line segments, defined in board coordinates and standing upright above the centre of the board. It consists of an eight-sided grey body, a red nose cone, four blue fins, an orange exhaust flame and a cyan porthole on one side, which makes the object asymmetric and its orientation easy to verify. In each frame, the endpoints of all segments are projected into the image with \texttt{projectPoints} using the current pose, and a line is drawn between each projected pair.
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}{0.49\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/rocket_1.jpg}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.49\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/rocket_2.jpg}
+    \end{minipage}
+    \caption{The virtual rocket attached to the board in two different poses. In the right image the board is rotated by $90^\circ$, and the rocket turns with it so the porthole faces the camera.}
+    \label{fig:task6}
+\end{figure}
+
+\begin{itemize}
+    \item The rocket remains fixed to the board and keeps the correct orientation as the board moves, tilts and rotates.
+    \item Its size changes with distance, consistent with perspective projection.
+    \item The object is drawn as a wireframe without hidden-line removal, so lines behind the body remain visible.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Task 7: Detect Robust Features}
+
+A separate program detects Harris corners live on a custom pattern. For each frame, the greyscale image is passed to \texttt{cornerHarris} (Sobel aperture 3, $k = 0.04$), which gives a corner response at every pixel. A pixel is kept as a feature if its response is above a threshold, set as a percentage of the strongest response in the frame, and is the largest in its $3 \times 3$ neighbourhood (non-maximum suppression), so each corner is marked once. The threshold (1--100\%) and block size (2--10 px) are adjusted live with trackbars.
+
+The pattern is the cover of a board game box, which combines large high-contrast lettering, small printed text and illustrated faces on a uniform carpet background.
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}{0.32\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/features_b2.jpg}
+        \small (a) 10\%, block 2: 153
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.32\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/features_t51.jpg}
+        \small (b) 51\%, block 2: 21
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.32\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/features_b8.jpg}
+        \small (c) 10\%, block 8: 318
+    \end{minipage}
+    \caption{Harris corners (red) on the custom pattern for different threshold and block-size settings, with the number of corners detected.}
+    \label{fig:task7}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \begin{tabular}{ccc}
+        \hline
+        Threshold & Block size & Corners \\
+        \hline
+        10\% & 2 & 153 \\
+        51\% & 2 & 15--21 \\
+        51\% & 8 & 54 \\
+        10\% & 8 & 318 \\
+        \hline
+    \end{tabular}
+    \caption{Number of Harris corners for each setting.}
+    \label{tab:task7}
+\end{table}
+
+\textbf{Observations:}
+\begin{itemize}
+    \item Corners concentrate on the title lettering and the printed text, where strong gradients change direction sharply. The plain carpet and the smooth areas of the illustration give almost no response.
+    \item Raising the threshold from 10\% to 51\% reduces the count about sevenfold, leaving only the sharpest letter corners.
+    \item A larger block size increases the count (153 to 318 at 10\%). Summing gradients over an $8 \times 8$ window gives textured regions such as text and faces a high response over a wider area, so more local maxima pass the relative threshold. The extra corners are less precisely localised and cluster on texture.
+\end{itemize}
+
+\textbf{Use for augmented reality:} If the 3D positions of the pattern's features are known, matching them in each frame gives 2D--3D correspondences, from which \texttt{solvePnP} estimates the camera pose exactly as with the checkerboard. This removes the need for a checkerboard, provided the pattern has enough distinct, well-spread features. Harris corners have no descriptor, so a descriptor-based detector such as ORB would be needed to match them reliably across frames.
+
+% ---------------------------------------------------------------------------
+\section{Extensions}
+
+\subsection{3D Models from OBJ Files}
+
+Arbitrary 3D models are loaded from Wavefront OBJ files and placed on the board. Vertices, faces and material groups are read; polygons are split into triangles, and each unique edge is stored once for wireframe drawing. Because OBJ models are Y-up while the board frame is Z-up, each vertex $(x, y, z)$ is mapped to $(x, -z, y)$. The model is then scaled so its longest horizontal side spans 8 squares, centred over the board and raised 0.5 squares above it.
+
+Two display modes are available. The wireframe mode projects every edge. The shaded mode transforms vertices into camera coordinates, sorts triangles by depth and fills them from farthest to nearest (painter's algorithm). Each triangle is shaded by the angle between its normal and the viewing direction, with brightness $0.25 + 0.75\,|\cos\theta|$.
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}{0.49\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/model_drone_1.jpg}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.49\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/model_drone_2.jpg}
+    \end{minipage}
+    \caption{Shaded drone model (30{,}282 vertices, 47{,}552 faces) on the board from two viewpoints.}
+    \label{fig:ext_models}
+\end{figure}
+
+\begin{itemize}
+    \item The model stays attached to the board and keeps the correct orientation as the viewpoint changes.
+    \item The painter's algorithm sorts whole triangles, so intersecting or long triangles can occasionally be drawn in the wrong order.
+    \item Sorting and filling about 47{,}000 triangles every frame lowers the frame rate compared with the line-based rocket.
+\end{itemize}
+
+\subsection{ChArUco Board: Tracking with a Partly Hidden Target}
+
+A plain checkerboard is detected only when all 54 corners are visible, because every corner looks the same and a partial view cannot be placed on the board. A ChArUco board removes this ambiguity: it is a $10 \times 7$ checkerboard with a unique ArUco marker (dictionary \texttt{DICT\_4X4\_50}, marker side 0.7 of a square) in each of the 35 white squares. The markers are detected first, and the chessboard corners between them are then located and identified by ID.
+
+The board has the same $9 \times 6$ internal corners as the checkerboard, and corner IDs follow the same row-by-row order, so corner $i$ is assigned the same world point as checkerboard corner $i$. As a result, the existing calibration, axes and rocket are reused unchanged. The pose is computed with \texttt{solvePnP} whenever at least 6 corners are identified.
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}{0.49\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/charuco_full.jpg}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.49\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/charuco_partial.jpg}
+    \end{minipage}
+    \caption{ChArUco board with all 35 markers and 54 corners detected (left), and with a hand covering much of the board, leaving 17 markers and 16 corners (right). The rocket is still placed correctly.}
+    \label{fig:ext_charuco}
+\end{figure}
+
+\begin{itemize}
+    \item The pose remains available with fewer than a third of the corners visible, where the plain checkerboard fails completely.
+    \item With fewer corners, especially when they are clustered in one area, the pose becomes less stable and the object jitters more.
+    \item Markers cannot be decoded in a mirrored image, unlike the symmetric checkerboard.
+\end{itemize}
+
+\subsection{AR on a Textured Picture Using ORB Features (Uber Extension 2)}
+
+This extension replaces the checkerboard with an ordinary textured picture, here the same game box cover used in Task 7. A reference view is selected once by cropping the picture from a frame in which it faces the camera. Up to 1500 ORB features are extracted from the crop, and each is given a 3D position on the plane $Z = 0$ from its pixel coordinates, scaled so the picture is 9 units wide and centred where the board centre would be. The picture therefore plays the role of the checkerboard grid, with keypoints in place of corners.
+
+In each frame, ORB features are extracted and matched to the reference by Hamming distance, keeping a match only if it passes Lowe's ratio test (best distance below 0.75 of the second best). \texttt{solvePnPRansac} (200 iterations, 6 px threshold, 99\% confidence) then separates correct matches (inliers) from wrong ones. The pose is re-estimated from the inliers with \texttt{SOLVEPNP\_IPPE}, a solver designed for planar targets, and the axes and rocket are drawn when at least 15 inliers are found.
+
+The final IPPE step was added after a synthetic test, in which the reference picture was warped into a virtual camera at a known pose. RANSAC selected the correct inliers, but its own pose estimate was $49^\circ$ off in rotation (2.0 px re-projection error), while IPPE on the same inliers recovered the true pose exactly (0.72 px).
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}{0.49\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/picture_1.jpg}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.49\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/picture_2.jpg}
+    \end{minipage}
+    \caption{Rocket placed on the game box using ORB feature matching: 294 matches with 137 inliers (left) and 165 matches with 85 inliers (right). Green dots mark the inliers.}
+    \label{fig:ext_picture}
+\end{figure}
+
+\begin{itemize}
+    \item Tracking works across tilts and rotations, with 30--137 inliers in the captured views.
+    \item The number of inliers drops at steep viewing angles and greater distances, and the object jitters more than on the checkerboard, because keypoints are less precisely localised than sub-pixel chessboard corners.
+    \item Inliers cluster on the textured title and text; plain or repetitive pictures would not give enough distinct matches.
+    \item The target cannot be used for calibration, since keypoint positions are not known in physical units.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Reflection}
+
+\begin{itemize}
+    \item \textbf{The target matters most.} A hand-made board made of two joined sheets on a soft surface stayed near 1.9 px re-projection error, even after removing the worst images. The printed board taped flat on a table gave 0.38 px.
+    \item \textbf{Variety beats quantity.} Calibration improves with views that differ in tilt, rotation and distance, more than with a larger number of similar images.
+    \item \textbf{Drawing makes the pose verifiable.} Projected axes and objects reveal a wrong sign or axis order immediately, while the raw rotation and translation numbers are hard to judge.
+    \item \textbf{The checkerboard has practical limits.} It needs to be fully visible, is symmetric under $180^\circ$ rotation and is sensitive to glare and blur, which explains why marker-based targets such as ChArUco exist.
+    \item \textbf{Markerless AR is a matching problem.} Moving from the checkerboard to a textured picture is mainly about matching features and rejecting outliers, not about projection.
+    \item \textbf{The pose solver matters.} RANSAC selected the correct inliers but returned an inaccurate pose; a planar solver (IPPE) applied to the same inliers recovered the correct one.
+    \item \textbf{Rendering has trade-offs.} Shading models without a depth buffer works with the painter's algorithm, but whole-triangle sorting can occasionally draw faces in the wrong order.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Acknowledgements}
+\begin{itemize}
+    \item OpenCV documentation for camera calibration (\texttt{findChessboardCorners}, \texttt{cornerSubPix}, \texttt{calibrateCamera}, \texttt{solvePnP}, \texttt{projectPoints}), ArUco and ChArUco detection, Harris corners and ORB features.
+    \item CS 5330 lecture material and the Project 4 assignment description.
+    \item The alien and drone 3D models were obtained as free OBJ downloads from online 3D model repositories.
+    \item Claude (Anthropic) was used as an assistant for explaining concepts, debugging and drafting parts of the code and report.
+\end{itemize}
+
+\end{document}
